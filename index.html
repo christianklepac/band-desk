@@ -276,6 +276,21 @@ function isoOf(v){
 // Not yet: has a Start date that is still in the future. Hidden from Today until then.
 function notYet(e){return !!e.start&&daysFrom(e.start)>0}
 // Today only: a one-day window (Start = deadline) that is today. Listed under the pinned events, not as the one thing.
+// A task with a window (Not before date) whose deadline has passed. Never closes itself: Chris decides.
+function missedWindow(e){return !!e.start&&e.type!=="Event"&&(e.status==="Open"||e.status==="Waiting")&&e.days!=null&&e.days<0}
+// Events close themselves the day after their date (Chris, 2026-11-30). Each event is auto-closed once only,
+// so reopening one by hand sticks.
+function pastEvents(list){var ac=(store("bd.autoclosed")||[]);return list.filter(function(e){return e.type==="Event"&&e.status==="Open"&&e.days!=null&&e.days<0&&ac.indexOf(e.id)<0&&!/^new-/.test(e.id)})}
+function closeEventOps(list){
+  var q=queue(),ac=(store("bd.autoclosed")||[]),ops=[];
+  pastEvents(list).forEach(function(e){
+    if(q.some(function(o){return o.kind==="status"&&o.id===e.id}))return;
+    var d=new Date(now().getFullYear(),now().getMonth(),now().getDate()+e.days);
+    ops.push({kind:"status",id:e.id,status:"Done",closed:iso(d),auto:true});ac.push(e.id);
+  });
+  if(ops.length){setQueue(q.concat(ops));store("bd.autoclosed",ac.slice(-200))}
+  return ops;
+}
 function todayOnly(e){return !!e.start&&e.status==="Open"&&e.type!=="Event"&&daysFrom(e.start)===0&&e.days===0}
 // Resources tab: A ID, B Title, C Type, D Status, E City, F State, G Tags, H Link, I Contact,
 // J Cost, K Notes, L Related, M Parent, N Source, O Batch, P Added
@@ -453,9 +468,9 @@ async function sync(interactive){
     S.authNeeded=true;render();return;
   }
   S.busy=true;paintChrome();
-  var fresh=false,lost=0;
+  var fresh=false,lost=0,closedEv=null;
   try{
-    var got=await fetchAll(),rows=got.rows,q=queue();
+    var got=await fetchAll(),rows=got.rows;closedEv=closeEventOps(parse(rows));var q=queue();
     if(q.length){
       var tdefs=parseTags(got.tagRows);
       var list=parse(rows),ctx={list:list,rows:{},tmp:{},notes:{},maxN:0,maxRow:1,tagNames:tdefs.map(function(t){return t.name}),tagRow:{},tagMaxRow:tdefs.reduce(function(m,t){return Math.max(m,t.row)},Math.max(1,got.tagRows.length)),
@@ -478,7 +493,8 @@ async function sync(interactive){
   }
   if(fresh) queue().forEach(applyLocal);
   S.busy=false;render();
-  if(interactive&&fresh&&!lost) toast("Up to date");
+  if(fresh&&closedEv&&closedEv.length) toast("Closed "+(closedEv.length===1?"1 past event":closedEv.length+" past events"));
+  else if(interactive&&fresh&&!lost) toast("Up to date");
 }
 function act(label,op){
   applyLocal(op);var q=queue();q.push(op);setQueue(q);
@@ -543,10 +559,11 @@ function linkEditor(e,scope){
 
 /* ---------- derived ---------- */
 function byUrgency(a,b){var x=a.days==null?1e9:a.days,y=b.days==null?1e9:b.days;return x-y||a.row-b.row}
-function candidates(){return S.entries.filter(function(e){return e.status==="Open"&&e.owner==="Chris"&&(e.type==="Task"||e.type==="Decision")&&!notYet(e)&&!todayOnly(e)}).sort(byUrgency)}
+function candidates(){return S.entries.filter(function(e){return e.status==="Open"&&e.owner==="Chris"&&(e.type==="Task"||e.type==="Decision")&&!notYet(e)&&!todayOnly(e)&&!missedWindow(e)}).sort(byUrgency)}
 function doneToday(){var t=disp(now());return S.entries.filter(function(e){return e.status==="Done"&&e.closed===t})}
 function when(e){
   if(e.days==null) return {txt:"No date",cls:""};
+  if(missedWindow(e)) return {txt:"Window missed",cls:"late"};
   if(e.days<0) return {txt:Math.abs(e.days)+"d late",cls:"late"};
   if(e.days===0) return {txt:"Today",cls:"late"};
   if(e.days===1) return {txt:"Tomorrow",cls:"soon"};
@@ -577,6 +594,8 @@ function viewToday(){
        (S.logOpen?logForm(m.id,"today"):'')+'</div>';
   };
   var only=S.entries.filter(todayOnly).sort(byUrgency);
+  var missed=S.entries.filter(missedWindow).sort(byUrgency);
+  if(missed.length) h+='<section><h2>Window missed</h2><div class="list">'+missed.map(function(e){return todayRow(e,"missed","Missed","late",e.owner+" · window was "+dlText(e.start)+(e.days===-1?"":" to "+(e.deadline||"")))}).join("")+'</div></section>';
   if(only.length) h+='<section><h2>Today only</h2><div class="list">'+only.map(function(e){return todayRow(e,"only","Today","late",e.owner+" · can only be done today")}).join("")+'</div></section>';
   h+="<section>";
   if(movedOpen.length&&!extra){
@@ -603,13 +622,13 @@ function viewToday(){
   }
   h+="</section>";
 
-  var radar=S.entries.filter(function(e){return (e.status==="Open"||e.status==="Backlog")&&e.type!=="Reference"&&e.days!=null&&e.days<=7&&(!pick||e.id!==pick.id)&&!notYet(e)&&!todayOnly(e)}).sort(byUrgency);
+  var radar=S.entries.filter(function(e){return (e.status==="Open"||e.status==="Backlog")&&e.type!=="Reference"&&e.days!=null&&e.days<=7&&(!pick||e.id!==pick.id)&&!notYet(e)&&!todayOnly(e)&&!missedWindow(e)}).sort(byUrgency);
   h+='<section><h2>Next 7 days</h2>';
   if(radar.length){h+='<div class="list">'+radar.map(function(e){var w=when(e);return todayRow(e,"week",w.txt,w.cls,e.type==="Event"?(e.tags.indexOf("show")>=0?"Show":"Event"):e.owner+" · "+e.type+(e.status==="Backlog"?" · in backlog":""),e.type==="Event"?"event":"")}).join("")+'</div>'}
   else h+='<p class="empty">Nothing else due this week.</p>';
   h+='</section>';
 
-  var waiting=S.entries.filter(function(e){return (e.status==="Waiting")||(e.status==="Open"&&e.owner!=="Chris"&&(e.type==="Task"||e.type==="Decision"))}).filter(function(e){return !notYet(e)&&!todayOnly(e)}).sort(byUrgency);
+  var waiting=S.entries.filter(function(e){return (e.status==="Waiting")||(e.status==="Open"&&e.owner!=="Chris"&&(e.type==="Task"||e.type==="Decision"))}).filter(function(e){return !notYet(e)&&!todayOnly(e)&&!missedWindow(e)}).sort(byUrgency);
   h+='<section><h2>Waiting on</h2>';
   if(waiting.length){h+='<div class="list">'+waiting.map(function(e){var w=when(e);return todayRow(e,"wait",e.status==="Waiting"?"Waiting":e.owner,w.cls,e.days==null?"No date set":w.txt)}).join("")+'</div>'}
   else h+='<p class="empty">Nobody owes anything.</p>';
@@ -636,7 +655,8 @@ function entryBody(e,scope){
       if(S.renaming===e.id) rn='<form class="logf renamef" data-id="'+esc(e.id)+'"><label for="rn-'+k+'" style="position:absolute;left:-9999px">New title</label><input type="text" id="rn-'+k+'" value="'+esc(e.title)+'" autocomplete="off" enterkeyhint="done"><button class="btn small" type="submit">Save</button><button class="btn small" data-act="rename-cancel" type="button">Cancel</button></form>';
       else b+='<button class="btn small" data-act="rename" data-id="'+e.id+'" type="button">Rename</button>';
     }
-    return '<div class="body">'+rn+(e.notes?'<div class="notes">'+linkify(e.notes)+'</div>':'')+(closed?'':logForm(e.id,scope))+linkEditor(e,scope)+tagEditor(e,scope)+dl+'<div class="btns">'+b+'</div></div>';
+    var mw=missedWindow(e)?'<div class="loghint" style="color:var(--rust);margin:0 0 10px">The window for this closed '+esc(e.deadline||"")+'. Did it happen? Mark it Done, Drop it, or set new dates below.</div>':'';
+    return '<div class="body">'+mw+rn+(e.notes?'<div class="notes">'+linkify(e.notes)+'</div>':'')+(closed?'':logForm(e.id,scope))+linkEditor(e,scope)+tagEditor(e,scope)+dl+'<div class="btns">'+b+'</div></div>';
 }
 function isOpen(scope,id){return S.openRow===scope+":"+id}
 function entryRow(e){
@@ -698,8 +718,10 @@ function pWhen(d){
   if(d.pstatus==="done") return span;
   if(a>0) return span+" · "+a+(a===1?" day out":" days out");
   if(b>=0) return span+" · happening now";
-  return span+" · past";
+  return "Ended "+pDate(d.to||d.from)+" · wrap up?";
 }
+// A project whose end date has passed but isn't marked done yet.
+function pEnded(d){var end=d.to||d.from;return !!end&&d.pstatus!=="done"&&daysFrom(end)<0}
 function projEntries(t){var fam=tagFamily(t);return S.entries.filter(function(e){return hasAny(e.tags,fam)})}
 function isWaiting(e){return e.status==="Waiting"||(e.status==="Open"&&e.owner!=="Chris"&&e.type!=="Event")}
 // Everyone and everywhere in a project: resources tagged with it, plus anything its entries link to.
@@ -761,7 +783,9 @@ function viewProject(t){
     (d.desc?'<p style="white-space:pre-line">'+linkify(d.desc)+'</p>':'')+
     (kids.length?'<p>Includes '+kids.map(tagLink).join(" ")+'</p>':'')+
     '<div class="meta">'+(d.pstatus&&d.pstatus!=="active"?'<span class="chip">'+esc(d.pstatus)+'</span>':'<span class="chip when">active</span>')+'<span class="chip">'+esc(projCounts(t))+'</span></div>'+
-    '<div class="btns"><button class="btn small" data-act="pedit" data-v="'+esc(t)+'" type="button">Edit</button><button class="btn small" data-act="addtag" data-v="'+esc(t)+'" type="button">Add a step</button><button class="btn small" data-act="addrestag" data-v="'+esc(t)+'" type="button">Add a resource</button></div></div>';
+    (pEnded(d)?'<p style="color:var(--sun)">This project ended '+esc(pDate(d.to||d.from))+'. '+(steps.length+waiting.length?'Still open: '+(steps.length+waiting.length)+(steps.length+waiting.length===1?' entry':' entries')+'. They stay on Today and in All after you mark the project finished.':'Nothing left open.')+'</p>':'')+
+    '<div class="btns">'+(d.pstatus==="done"?'<button class="btn small" data-act="pstatus" data-v="'+esc(t)+'" data-s="active" type="button">Reopen</button>':'<button class="btn small'+(pEnded(d)?' primary':'')+'" data-act="pstatus" data-v="'+esc(t)+'" data-s="done" type="button">Mark finished</button>')+
+    '<button class="btn small" data-act="pedit" data-v="'+esc(t)+'" type="button">Edit</button><button class="btn small" data-act="addtag" data-v="'+esc(t)+'" type="button">Add a step</button><button class="btn small" data-act="addrestag" data-v="'+esc(t)+'" type="button">Add a resource</button></div></div>';
   h+='<div class="group"><h2>Next steps</h2>'+(steps.length?steps.map(entryRow).join(""):'<p class="empty">No open steps. Add one, or check the backlog below.</p>')+'</div>';
   if(events.length) h+='<div class="group"><h2>Shows and events</h2>'+events.map(entryRow).join("")+'</div>';
   if(waiting.length) h+='<div class="group"><h2>Waiting on</h2>'+waiting.map(entryRow).join("")+'</div>';
@@ -1054,6 +1078,8 @@ document.addEventListener("click",function(ev){
   if(a==="redit-cancel"){ev.preventDefault();S.editRes=null;S.reditF=null;render();return}
   if(a==="pedit"){S.editProj=v;S.pmetaF=null;render();window.scrollTo(0,0);return}
   if(a==="pedit-cancel"){ev.preventDefault();S.editProj=null;S.pmetaF=null;render();return}
+  if(a==="pstatus"){var pd=tagDef(v);if(!pd)return;var ns=el.getAttribute("data-s");
+    act(ns==="done"?v+" marked finished":v+" reopened",{kind:"pmeta",name:v,f:{desc:pd.desc,goal:pd.goal,from:pd.from,to:pd.to,status:ns}});return}
   if(a==="allhist"){S.allHist=!S.allHist;render();return}
   if(a==="fu-clear"){keepForm();S.form.followOf=null;S.form.followTitle=null;render();return}
   else if(a==="status"&&e){setStatus(e,v)}
@@ -1224,7 +1250,7 @@ sync(false);
 window.addEventListener("online",function(){sync(false)});
 document.addEventListener("visibilitychange",function(){if(!document.hidden&&hasToken()&&(!S.loadedAt||Date.now()-S.loadedAt.getTime()>120000))sync(false)});
 /* ---------- app updates ---------- */
-var APP_VERSION="2026-11-25a";
+var APP_VERSION="2026-11-30a";
 var SWREG=null;
 function paintVersion(msg){
   var v=$("ver");if(!v)return;
