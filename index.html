@@ -383,6 +383,7 @@ function applyLocal(op){
       link:rf.link||"",contact:rf.contact||"",cost:rf.cost||"",notes:rf.notes||"",related:[],parent:"",source:"App",batch:"",added:iso(new Date(op.at))});
     return;
   }
+  if(op.kind==="rrel"){var rl=findRes(op.id);if(rl)rl.related=op.related.slice();return}
   if(op.kind==="redit"){
     var rr=findRes(op.id);if(!rr)return;var g=op.f;
     rr.title=g.title.trim();rr.type=g.type;rr.city=g.city||"";rr.state=String(g.state||"").toUpperCase();rr.tags=tagList(g.tags);rr.link=g.link||"";rr.contact=g.contact||"";rr.cost=g.cost||"";rr.notes=g.notes||"";
@@ -427,6 +428,12 @@ async function sendOp(op,ctx){
     var rn=++ctx.maxR,rid="R-"+(rn<10?"00"+rn:rn<100?"0"+rn:rn),rrow=++ctx.maxRRow;
     await put("Resources!A"+rrow+":P"+rrow,[[rid,safe(rt),rf.type,"valid",safe(rf.city||""),String(rf.state||"").toUpperCase(),tagList(rf.tags).join(", "),rf.link||"",safe(rf.contact||""),safe(rf.cost||""),safe(rf.notes||""),"","","App","",rday]]);
     ctx.rtmp[op.tmp]=rid;ctx.rrows[rid]=rrow;return;
+  }
+  if(op.kind==="rrel"){
+    var lid=ctx.rtmp[op.id]||op.id,lr=ctx.rrows[lid.toUpperCase()];
+    if(!lr) throw {code:"gone",message:lid+" is no longer in the directory."};
+    await put("Resources!L"+lr,[[mapLinks(op.related,ctx).join(", ")]]);
+    return;
   }
   if(op.kind==="redit"){
     var eid=ctx.rtmp[op.id]||op.id,er=ctx.rrows[eid];
@@ -963,7 +970,6 @@ function viewRes(){
   if(r.notes) facts.push(["Notes",linkify(r.notes)]);
   if(par) facts.push(["Part of",resChip(par.id)]);
   if(kids.length) facts.push(["Includes",'<span class="linked">'+kids.map(function(k){return resChip(k.id)}).join("")+'</span>']);
-  if(rel.length) facts.push(["Related",'<span class="linked">'+rel.map(resChip).join("")+'</span>']);
   if(projs.length) facts.push(["Projects",'<span class="linked">'+projs.map(tagLink).join("")+'</span>']);
   facts.push(["Last contact",lc?esc(lc.toLocaleDateString(undefined,{month:"short",day:"numeric",year:lc.getFullYear()!==now().getFullYear()?"numeric":undefined})):'<span style="color:var(--dust)">No logged contact yet</span>']);
   facts.push(["Source",esc([r.source,r.added].filter(Boolean).join(" · "))]);
@@ -972,6 +978,10 @@ function viewRes(){
     '<div class="meta">'+(r.status==="review"?'<span class="chip review">review</span>':'')+'<span class="chip">'+esc(/^NEWR-/.test(r.id)?"new":r.id)+'</span>'+r.tags.map(tagLink).join("")+'</div>'+
     '<div class="btns"><button class="btn small" data-act="redit" data-v="'+esc(r.id)+'" type="button">Edit</button></div></div>'+
     '<dl class="facts">'+facts.map(function(f){return '<dt>'+f[0]+'</dt><dd>'+f[1]+'</dd>'}).join("")+'</dl>';
+  // Related resources: stored on either row (Resources column L), shown and editable from both sides.
+  h+='<div class="group"><h2>Related</h2><div class="chipset">'+(rel.length?rel.map(function(id){return '<span class="chip rm res"><a href="#res-'+encodeURIComponent(id)+'" style="text-decoration:none">'+esc((findRes(id)||{title:id}).title)+'</a><button type="button" data-act="unrel" data-id="'+esc(r.id)+'" data-v="'+esc(id)+'" aria-label="Remove relation">×</button></span>'}).join(""):'<span class="foot">Nothing related yet</span>')+'</div>'+
+    '<form class="logf reladd" data-v="'+esc(r.id)+'" style="margin-top:10px"><label for="rl-'+esc(r.id)+'" style="position:absolute;left:-9999px">Add a related resource</label>'+
+    '<input type="text" id="rl-'+esc(r.id)+'" list="allres" placeholder="Relate a venue, band, person..." autocomplete="off" enterkeyhint="done"><button class="btn small" type="submit">Add</button></form></div>';
   h+='<div class="group"><h2>Entries</h2>'+(ents.length?ents.map(entryRow).join(""):'<p class="empty">No entries link here yet.</p>')+
     '<form class="logf entlink" data-v="'+esc(r.id)+'" style="margin-top:12px"><label for="el-'+esc(r.id)+'" style="position:absolute;left:-9999px">Link an existing entry</label>'+
     '<input type="text" id="el-'+esc(r.id)+'" list="allents" placeholder="Link an existing entry..." autocomplete="off" enterkeyhint="done"><button class="btn small" type="submit">Link</button></form>'+
@@ -1080,6 +1090,14 @@ document.addEventListener("click",function(ev){
   if(a==="pedit-cancel"){ev.preventDefault();S.editProj=null;S.pmetaF=null;render();return}
   if(a==="pstatus"){var pd=tagDef(v);if(!pd)return;var ns=el.getAttribute("data-s");
     act(ns==="done"?v+" marked finished":v+" reopened",{kind:"pmeta",name:v,f:{desc:pd.desc,goal:pd.goal,from:pd.from,to:pd.to,status:ns}});return}
+  if(a==="unrel"){var ra=findRes(el.getAttribute("data-id")),rb=findRes(v);if(!ra)return;
+    var has=function(x,y){return x.related.some(function(z){return z.toUpperCase()===y.id.toUpperCase()})};
+    var drop=function(x,y){return x.related.filter(function(z){return z.toUpperCase()!==y.id.toUpperCase()})};
+    var lbl="Unrelated "+(rb?rb.title:v);
+    if(rb&&has(ra,rb)) act(lbl,{kind:"rrel",id:ra.id,related:drop(ra,rb)});
+    if(rb&&has(rb,ra)) act(lbl,{kind:"rrel",id:rb.id,related:drop(rb,ra)});
+    if(!rb) act(lbl,{kind:"rrel",id:ra.id,related:ra.related.filter(function(z){return z.toUpperCase()!==v.toUpperCase()})});
+    return}
   if(a==="allhist"){S.allHist=!S.allHist;render();return}
   if(a==="fu-clear"){keepForm();S.form.followOf=null;S.form.followTitle=null;render();return}
   else if(a==="status"&&e){setStatus(e,v)}
@@ -1132,6 +1150,17 @@ document.addEventListener("submit",function(ev){
     if(!lr){toast("No single match in the directory. Pick from the list, or add it under Add > Resource.",true);return}
     if(le.links.indexOf(lr.id)>=0){toast("Already linked");return}
     setLinks(le,le.links.concat([lr.id]),"Linked "+lr.title,ev.target.getAttribute("data-scope"));
+    return;
+  }
+  if(cl&&cl.contains("reladd")){
+    ev.preventDefault();
+    var r1=findRes(ev.target.getAttribute("data-v")),r2=resolveRes(ev.target.querySelector("input").value);
+    if(!r1)return;
+    if(!r2){toast("No single match in the directory. Pick from the list.",true);return}
+    if(r2.id===r1.id){toast("That's this one");return}
+    var both=r1.related.concat(r2.related.indexOf(r1.id)>=0?[r2.id]:[]);
+    if(both.some(function(z){return z.toUpperCase()===r2.id.toUpperCase()})){toast("Already related");return}
+    act("Related "+r2.title,{kind:"rrel",id:r1.id,related:r1.related.concat([r2.id])});
     return;
   }
   if(cl&&cl.contains("entlink")){
@@ -1250,7 +1279,7 @@ sync(false);
 window.addEventListener("online",function(){sync(false)});
 document.addEventListener("visibilitychange",function(){if(!document.hidden&&hasToken()&&(!S.loadedAt||Date.now()-S.loadedAt.getTime()>120000))sync(false)});
 /* ---------- app updates ---------- */
-var APP_VERSION="2026-11-30a";
+var APP_VERSION="2026-12-01a";
 var SWREG=null;
 function paintVersion(msg){
   var v=$("ver");if(!v)return;
