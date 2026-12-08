@@ -6,9 +6,16 @@
  * this script emails it at about 6 AM and marks the row as sent.
  * It only ever emails the account that owns the script.
  *
+ * After sending, it moves earlier brief emails (the daily digests and any
+ * "no brief this morning" notices from before today) to Gmail's trash.
+ * It only touches threads where every message is from you, to you alone,
+ * with one of those two subjects. Nothing else in the mailbox is read or changed.
+ *
  * Setup, once: paste this in, save, choose setup in the function menu,
  * press Run, and approve Google's permission prompt.
  * To try the layout again later without waiting for tomorrow: run resendToday.
+ * To see what the cleanup would trash without trashing it: run previewCleanup
+ * and open View > Logs (or Execution log).
  */
 
 var TZ = 'America/Los_Angeles';
@@ -48,6 +55,7 @@ function sendBrief(force) {
       name: 'Bronco Forte Desk'
     });
     sheet.getRange(i + 1, 3).setValue('Sent ' + Utilities.formatDate(new Date(), TZ, 'M/d h:mm a'));
+    cleanupOldBriefs(false);
     return;
   }
 
@@ -57,6 +65,40 @@ function sendBrief(force) {
     body: 'The Brief tab has no row for ' + today + '. The Claude scheduled task may not have run.\n\nOpen the Desk: ' + DESK,
     name: 'Bronco Forte Desk'
   });
+  cleanupOldBriefs(false);
+}
+
+/* ---------- trashing earlier briefs ---------- */
+
+function previewCleanup() { cleanupOldBriefs(true); }
+
+// Moves brief emails sent before today to the trash (recoverable for 30 days).
+// dryRun: log what would be trashed and change nothing.
+function cleanupOldBriefs(dryRun) {
+  try {
+    var me = Session.getEffectiveUser().getEmail().toLowerCase();
+    var now = new Date();
+    var startOfToday = new Date(Utilities.formatDate(now, TZ, 'yyyy-MM-dd') + 'T00:00:00' + Utilities.formatDate(now, TZ, 'XXX'));
+    var subjectOk = /^Bronco Forte( daily digest \d{1,2}\/\d{1,2}\/\d{2}|: no brief this morning)$/;
+    var threads = GmailApp.search('from:me to:me subject:"Bronco Forte" -in:trash', 0, 100);
+    var n = 0;
+    threads.forEach(function (t) {
+      if (!subjectOk.test(t.getFirstMessageSubject())) return;
+      if (t.getLastMessageDate() >= startOfToday) return; // keep today's
+      var mine = t.getMessages().every(function (m) {
+        var from = m.getFrom().toLowerCase();
+        var to = m.getTo().toLowerCase().split(',').map(function (x) { return x.trim(); });
+        return from.indexOf(me) !== -1 && to.length === 1 && to[0].indexOf(me) !== -1 && !m.getCc() && !m.getBcc();
+      });
+      if (!mine) return;
+      if (dryRun) Logger.log('Would trash: ' + t.getFirstMessageSubject() + ' (' + t.getLastMessageDate() + ')');
+      else t.moveToTrash();
+      n++;
+    });
+    Logger.log((dryRun ? 'Would trash ' : 'Trashed ') + n + ' earlier brief email(s).');
+  } catch (e) {
+    Logger.log('Cleanup skipped: ' + e); // never let cleanup stop the brief
+  }
 }
 
 /* ---------- parsing the plain-text brief ---------- */
