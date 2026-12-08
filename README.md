@@ -32,3 +32,13 @@ steps, waiting-ons, the people and places involved, and a dated history from pro
 - `manifest.webmanifest`, `icons/`: install metadata
 
 Hosted with GitHub Pages from the `main` branch root.
+
+## Shared sign-in
+
+Practice Console, Band Desk and Diet Desk are all served from christianklepac.github.io and use the
+same Google OAuth client, so they share one Google pass in localStorage (`gh.auth`, with
+`gh.consented` and `gh.silentAt`). All three request the same scopes (Sheets plus `drive.file`),
+so a sign-in in any of them works for the others. When the pass expires, each app first tries a
+silent renewal (`prompt=none`) and shows Connect only if Google needs the person. Because the
+apps share one origin they also share Cache Storage: each service worker deletes only its own
+old caches (`pc-v*`, `bd-v*`, `kk-v*`), and `pc-img` holds Practice Console photos.

@@ -2,7 +2,7 @@
 // falls back to the cached copy when offline. Google APIs and fonts are not cached.
 // Requests skip the browser's HTTP cache (GitHub Pages caches files for 10 minutes),
 // so a new deploy is picked up the next time the app opens.
-const CACHE = 'bd-v18';
+const CACHE = 'bd-v19';
 const SHELL = ['./', './index.html', './manifest.webmanifest', './icons/icon-192.png', './icons/icon-512.png', './icons/icon-maskable-512.png'];
 
 self.addEventListener('install', e => {
@@ -12,8 +12,9 @@ self.addEventListener('install', e => {
 
 self.addEventListener('activate', e => {
   e.waitUntil(
+    // All the apps share one web address, so clear only this app's old caches.
     caches.keys()
-      .then(keys => Promise.all(keys.filter(k => k !== CACHE).map(k => caches.delete(k))))
+      .then(keys => Promise.all(keys.filter(k => k.startsWith('bd-v') && k !== CACHE).map(k => caches.delete(k))))
       .then(() => self.clients.claim())
   );
 });

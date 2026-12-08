@@ -308,36 +308,48 @@ function parseResources(rows){
 }
 /* ---------- Google sign-in + Sheets API (same pattern as Practice Console) ---------- */
 var CLIENT_ID="780031919571-o7vnff1gdeqbh74erpomlm4kgkujbd2b.apps.googleusercontent.com";
-var SCOPE="https://www.googleapis.com/auth/spreadsheets";
+// Same scopes in all three apps (Practice Console, Band Desk, Diet Desk), so one sign-in serves them all.
+var SCOPE="https://www.googleapis.com/auth/spreadsheets https://www.googleapis.com/auth/drive.file";
 var API="https://sheets.googleapis.com/v4/spreadsheets/"+SID;
 var AUTH={token:null,exp:0};
 (function(){var t=store("bd.tok");if(t&&t.exp>Date.now()+60000){AUTH.token=t.token;AUTH.exp=t.exp}})();
-function hasToken(){return !!AUTH.token&&AUTH.exp>Date.now()+30000}
+// Shared sign-in: the apps live on one web address, so they keep one Google pass in "gh.auth".
+function sharedGet(k){try{var x=localStorage.getItem(k);return x?JSON.parse(x):null}catch(e){return null}}
+function sharedSet(k,v){try{if(v===null)localStorage.removeItem(k);else localStorage.setItem(k,JSON.stringify(v))}catch(e){}}
+function loadShared(){var t=sharedGet("gh.auth");if(t&&t.token&&t.exp>Date.now()+60000&&/spreadsheets/.test(t.scope||"")&&(!AUTH.token||t.exp>AUTH.exp)){AUTH.token=t.token;AUTH.exp=t.exp}}
+function hasToken(){if(!(AUTH.token&&AUTH.exp>Date.now()+30000))loadShared();return !!AUTH.token&&AUTH.exp>Date.now()+30000}
+function consented(){return !!(store("bd.consented")||sharedGet("gh.consented"))}
+// Silent renewal: bounce to Google with prompt=none. If Google needs the person, it returns an
+// error straight away and the Connect button shows as before. Tried at most every 5 minutes.
+function trySilent(){if(!consented()||navigator.onLine===false)return false;var last=sharedGet("gh.silentAt")||0;
+  if(Date.now()-last<5*60000)return false;sharedSet("gh.silentAt",Date.now());signIn(true);return true}
 function redirectUri(){return location.origin+location.pathname.replace(/index\.html$/,"")}
 // Full-page redirect: sign-in pop-ups fail inside installed apps.
-function signIn(){
+function signIn(silent){
   keepForm();store("bd.form",S.form);
-  var state=Math.random().toString(36).slice(2);store("bd.oauthState",state);
+  var state=Math.random().toString(36).slice(2);store("bd.oauthState",state);store("bd.oauthSilent",!!silent);
   var q=new URLSearchParams({client_id:CLIENT_ID,redirect_uri:redirectUri(),response_type:"token",scope:SCOPE,include_granted_scopes:"true",state:state});
-  if(!store("bd.consented"))q.set("prompt","consent");
+  if(silent)q.set("prompt","none");else if(!consented())q.set("prompt","consent");
   location.assign("https://accounts.google.com/o/oauth2/v2/auth?"+q.toString());
 }
 function handleOAuthReturn(){
   var h=location.hash.charAt(0)==="#"?location.hash.slice(1):"";
   if(!h||!/(access_token|error)=/.test(h))return;
   var p=new URLSearchParams(h);history.replaceState(null,"",location.pathname+location.search);
-  var want=store("bd.oauthState");store("bd.oauthState",null);
+  var want=store("bd.oauthState");store("bd.oauthState",null);var silent=!!store("bd.oauthSilent");store("bd.oauthSilent",null);
+  var f=store("bd.form");if(f)S.form=f;
+  if(p.get("error")&&silent)return;
   if(p.get("error")){S.problem={t:p.get("error")==="access_denied"?"Sign-in was cancelled.":"Google sign-in failed.",d:"Press Connect to try again."};return}
   if(!want||p.get("state")!==want){S.problem={t:"Google sign-in did not match this session.",d:"Press Connect to try again."};return}
   AUTH.token=p.get("access_token");AUTH.exp=Date.now()+(Number(p.get("expires_in"))||3600)*1000;
   store("bd.tok",{token:AUTH.token,exp:AUTH.exp});store("bd.consented",true);
-  var f=store("bd.form");if(f)S.form=f;
+  sharedSet("gh.auth",{token:AUTH.token,exp:AUTH.exp,scope:p.get("scope")||""});sharedSet("gh.consented",true);
 }
 async function api(path,opts){
   if(!hasToken())throw {code:"auth"};
   var o=opts||{},r;
   try{r=await fetch(API+path,{method:o.method||"GET",body:o.body,headers:{Authorization:"Bearer "+AUTH.token,"Content-Type":"application/json"}})}catch(e){throw {code:"offline"}}
-  if(r.status===401){AUTH.token=null;store("bd.tok",null);throw {code:"auth"}}
+  if(r.status===401){var sh=sharedGet("gh.auth");if(sh&&sh.token===AUTH.token)sharedSet("gh.auth",null);AUTH.token=null;store("bd.tok",null);throw {code:"auth"}}
   if(!r.ok){var m="";try{m=(await r.json()).error.message}catch(e){}throw {code:"http_"+r.status,message:m}}
   return r.json();
 }
@@ -1275,11 +1287,11 @@ var cached=store("bf-cache");
 if(cached&&cached.entries){S.entries=cached.entries;S.tagDefs=cached.tagDefs||[];S.resources=cached.resources||[];S.loadedAt=new Date(cached.at)}
 queue().forEach(applyLocal);
 render();
-sync(false);
+if(hasToken()||!trySilent())sync(false);
 window.addEventListener("online",function(){sync(false)});
-document.addEventListener("visibilitychange",function(){if(!document.hidden&&hasToken()&&(!S.loadedAt||Date.now()-S.loadedAt.getTime()>120000))sync(false)});
+document.addEventListener("visibilitychange",function(){if(!document.hidden&&!hasToken()){keepForm();trySilent();return}if(!document.hidden&&hasToken()&&(!S.loadedAt||Date.now()-S.loadedAt.getTime()>120000))sync(false)});
 /* ---------- app updates ---------- */
-var APP_VERSION="2026-12-01a";
+var APP_VERSION="2026-12-08a";
 var SWREG=null;
 function paintVersion(msg){
   var v=$("ver");if(!v)return;
