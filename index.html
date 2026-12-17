@@ -200,6 +200,7 @@ nav.tabs a[aria-current="page"]{color:var(--bone);border-top-color:var(--sun)}
   </header>
   <div id="banner"></div>
   <main id="view"><p class="empty">Loading the tracker.</p></main>
+  <p class="foot" id="acct" style="text-align:center;margin-top:8px"></p>
   <p class="foot" id="ver" style="text-align:center;margin-top:8px"></p>
 </div>
 <nav class="tabs" aria-label="Views"><div>
@@ -224,7 +225,7 @@ var STATUSES=["Open","Waiting","Backlog","Done","Dropped"];
 
 var RTYPES=["Band","Venue","Studio","Festival","Label","Booking","Promoter","Media","Person","Vendor","Place","Gear"];
 
-var S={authNeeded:false,tagDefs:[],entries:[],resources:[],loadedAt:null,problem:null,busy:false,extra:false,
+var S={acct:"",authNeeded:false,tagDefs:[],entries:[],resources:[],loadedAt:null,problem:null,busy:false,extra:false,
        filter:{status:"Open",owner:"All",tag:""},
        dir:{type:"",state:"",tag:"",q:""},
        form:blankForm(),rform:blankRForm(),addMode:"entry"};
@@ -325,12 +326,26 @@ function trySilent(){if(!consented()||navigator.onLine===false)return false;var 
   if(Date.now()-last<5*60000)return false;sharedSet("gh.silentAt",Date.now());signIn(true);return true}
 function redirectUri(){return location.origin+location.pathname.replace(/index\.html$/,"")}
 // Full-page redirect: sign-in pop-ups fail inside installed apps.
-function signIn(silent){
+function signIn(silent,pick){
   keepForm();store("bd.form",S.form);
   var state=Math.random().toString(36).slice(2);store("bd.oauthState",state);store("bd.oauthSilent",!!silent);
   var q=new URLSearchParams({client_id:CLIENT_ID,redirect_uri:redirectUri(),response_type:"token",scope:SCOPE,include_granted_scopes:"true",state:state});
-  if(silent)q.set("prompt","none");else if(!consented())q.set("prompt","consent");
+  var hint=store("bd.acct");if(hint&&!pick)q.set("login_hint",hint);
+  if(silent)q.set("prompt","none");else if(pick)q.set("prompt",consented()?"select_account":"select_account consent");else if(!consented())q.set("prompt","consent");
   location.assign("https://accounts.google.com/o/oauth2/v2/auth?"+q.toString());
+}
+// Switch account: forget the saved Google pass (this app's and the shared one, which may hold the
+// same wrong account) and go to Google's account picker. Changes waiting to upload stay queued.
+function switchAccount(){
+  AUTH.token=null;AUTH.exp=0;store("bd.tok",null);sharedSet("gh.auth",null);store("bd.acct",null);S.acct="";
+  signIn(false,true);
+}
+// Which Google account the pass belongs to, from Drive's About call (allowed by the drive.file scope).
+// Best effort: if it fails, the app just doesn't name the account.
+async function lookupAccount(){
+  if(!hasToken())return "";
+  try{var r=await fetch("https://www.googleapis.com/drive/v3/about?fields=user(emailAddress)",{headers:{Authorization:"Bearer "+AUTH.token}});
+    if(!r.ok)return "";var j=await r.json();return (j.user&&j.user.emailAddress)||""}catch(e){return ""}
 }
 function handleOAuthReturn(){
   var h=location.hash.charAt(0)==="#"?location.hash.slice(1):"";
@@ -371,8 +386,7 @@ function put(range,values){return api("/values/"+encodeURIComponent(range)+"?val
 function explain(e){
   var c=e&&e.code;
   if(c==="offline") return {t:"No connection.",d:"Changes are saved on this device and upload on the next sync."};
-  if(c==="http_403") return {t:"Google refused access to the tracker.",d:"Connect with the Google account that can edit the sheet. "+((e.message||"").slice(0,140))};
-  if(c==="http_404") return {t:"The tracker sheet was not found.",d:"It may have been moved or deleted."};
+  if(c==="http_403"||c==="http_404") return {acct:true,t:"This Google account can't open the tracker.",d:"The sheet is usually fine; the app is most likely signed in with a different Google account. Switch to the account that owns the tracker. Nothing waiting to upload is lost."};
   if(c==="http_429"||/^http_5/.test(c||"")) return {t:"Google Sheets is busy.",d:"Wait a moment and press the sync button."};
   return {t:"Something went wrong talking to Google Sheets.",d:((e&&e.message)||"").slice(0,200)};
 }
@@ -498,7 +512,7 @@ async function sync(interactive){
       ctx.res.forEach(function(x){ctx.rrows[x.id.toUpperCase()]=x.row;var m=/^R-(\d+)$/i.exec(x.id);if(m)ctx.maxR=Math.max(ctx.maxR,+m[1]);ctx.maxRRow=Math.max(ctx.maxRRow,x.row)});
       list.forEach(function(e){ctx.rows[e.id]=e.row;var m=/^E-(\d+)$/.exec(e.id);if(m)ctx.maxN=Math.max(ctx.maxN,+m[1]);ctx.maxRow=Math.max(ctx.maxRow,e.row)});
       while(q.length){
-        try{await sendOp(q[0],ctx)}catch(e){if(e.code==="auth"||e.code==="offline")throw e;lost++;S.problem=e.code==="gone"?{t:"One change could not be saved.",d:e.message}:explain(e)}
+        try{await sendOp(q[0],ctx)}catch(e){if(e.code==="auth"||e.code==="offline"||e.code==="http_403"||e.code==="http_404")throw e;lost++;S.problem=e.code==="gone"?{t:"One change could not be saved.",d:e.message}:explain(e)}
         q.shift();setQueue(q);
       }
       got=await fetchAll();rows=got.rows;
@@ -510,6 +524,7 @@ async function sync(interactive){
   }catch(e){
     if(e.code==="auth")S.authNeeded=true;else S.problem=explain(e);
   }
+  if(hasToken()&&!S.acct){var who=await lookupAccount();if(who){S.acct=who;if(fresh)store("bd.acct",who)}}
   if(fresh) queue().forEach(applyLocal);
   S.busy=false;render();
   if(fresh&&closedEv&&closedEv.length) toast("Closed "+(closedEv.length===1?"1 past event":closedEv.length+" past events"));
@@ -1051,8 +1066,10 @@ function paintChrome(){
   [].forEach.call(document.querySelectorAll("nav.tabs a"),function(a){if(a.getAttribute("data-tab")===(r==="tag"?"tags":r==="res"?"dir":r))a.setAttribute("aria-current","page");else a.removeAttribute("aria-current")});
   var b="",pend=queue().length;
   if(S.authNeeded||!hasToken()) b='<div class="notice"><b>'+(S.loadedAt?"Showing the copy saved on this device.":"Connect to load the tracker.")+'</b>'+(pend?pend+(pend===1?" change is":" changes are")+" waiting to upload. ":"")+'Google sign-in lasts about an hour.<div class="btns" style="margin-top:10px"><button class="btn small primary" data-act="connect" type="button">Connect Google</button></div></div>';
-  else if(S.problem) b='<div class="notice"><b>'+esc(S.problem.t)+'</b>'+esc(S.problem.d)+(pend?" "+pend+" waiting to upload.":"")+'</div>';
+  else if(S.problem) b='<div class="notice"><b>'+esc(S.problem.t)+'</b>'+(S.problem.acct&&S.acct?'Signed in as '+esc(S.acct)+'. ':'')+esc(S.problem.d)+(pend?" "+pend+(pend===1?" change is":" changes are")+" waiting to upload.":"")+
+    (S.problem.acct?'<div class="btns" style="margin-top:10px"><button class="btn small primary" data-act="switchacct" type="button">Switch Google account</button><a class="btn small" style="text-decoration:none;display:inline-flex;align-items:center" href="'+SHEET_URL+'" target="_blank" rel="noopener">Open the sheet</a></div>':'')+'</div>';
   $("banner").innerHTML=b;
+  $("acct").innerHTML=hasToken()?(S.acct?'Signed in as '+esc(S.acct)+' · ':'')+'<button class="f" type="button" data-act="switchacct" style="padding:3px 10px">Switch Google account</button>':'';
 }
 function keepForm(){
   var rfm=$("resform");
@@ -1082,6 +1099,7 @@ document.addEventListener("click",function(ev){
   var el=ev.target.closest("[data-act]");if(!el) return;
   var a=el.getAttribute("data-act"),id=el.getAttribute("data-id"),v=el.getAttribute("data-v"),e=id?find(id):null;
   if(a==="connect"){sync(true);return}
+  if(a==="switchacct"){switchAccount();return}
   if(a==="checkupdate"){checkForUpdate(true);return}
   if(a==="addtag"){S.addMode="entry";S.form=blankForm();S.form.tags=v;location.hash="#add";return}
   if(a==="done"&&e){S.extra=false;store(extraKey(),false);S.followUp={id:e.id,title:e.title,tags:e.tags.join(", "),owner:e.owner};setStatus(e,"Done");return}
@@ -1291,7 +1309,7 @@ if(hasToken()||!trySilent())sync(false);
 window.addEventListener("online",function(){sync(false)});
 document.addEventListener("visibilitychange",function(){if(!document.hidden&&!hasToken()){keepForm();trySilent();return}if(!document.hidden&&hasToken()&&(!S.loadedAt||Date.now()-S.loadedAt.getTime()>120000))sync(false)});
 /* ---------- app updates ---------- */
-var APP_VERSION="2026-12-08a";
+var APP_VERSION="2026-12-17a";
 var SWREG=null;
 function paintVersion(msg){
   var v=$("ver");if(!v)return;
