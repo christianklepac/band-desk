@@ -39,6 +39,12 @@ Practice Console, Band Desk and Diet Desk are all served from christianklepac.gi
 same Google OAuth client, so they share one Google pass in localStorage (`gh.auth`, with
 `gh.consented` and `gh.silentAt`). All three request the same scopes (Sheets plus `drive.file`),
 so a sign-in in any of them works for the others. When the pass expires, each app first tries a
-silent renewal (`prompt=none`) and shows Connect only if Google needs the person. Because the
+silent renewal (`prompt=none`) and shows Connect only if Google needs the person.
+Band Desk remembers the account that last loaded the tracker (`bd.acct`) and passes it as
+`login_hint` on renewals, so a renewal doesn't drift to another signed-in Google account. The
+footer names the signed-in account and has **Switch Google account**, which clears this app's
+pass and the shared `gh.auth` and opens Google's account picker (`prompt=select_account`).
+If Sheets answers 403 or 404, the app treats it as a wrong-account problem: the banner names the
+account and offers Switch Google account, and queued changes stay on the device. Because the
 apps share one origin they also share Cache Storage: each service worker deletes only its own
 old caches (`pc-v*`, `bd-v*`, `kk-v*`), and `pc-img` holds Practice Console photos.
