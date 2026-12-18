@@ -22,12 +22,21 @@ steps, waiting-ons, the people and places involved, and a dated history from pro
 - **Sign-in:** Google OAuth with the `spreadsheets` scope, by full-page redirect, using the same
   web client as Practice Console. The client ID in `index.html` is public by design. Access
   tokens last about an hour, so the app shows **Connect** when it needs a fresh one.
+- **Apps Script connection (preferred):** `apps-script/band-desk-api.gs`, a second file in the
+  tracker's Apps Script project, deployed as a web app (Execute as: Me, access: Anyone). The app
+  POSTs `get` / `put` requests with a secret key (Script Properties `BAND_DESK_KEY`); requests
+  without it are refused. It reads Entries A:O, Tags A:J, Resources A:P and writes only those
+  columns, never Entries M; other tabs are out of reach. Once the device has the URL and key
+  (footer > **Connection**, or the setup link that `bandDeskSetup` logs), the app never asks for
+  Google sign-in. With no connection saved, it uses Google sign-in as below. Saved per device in
+  `bd.conn`. Setup steps are at the top of the script.
 - **Daily brief:** a separate scheduled task reads the same sheet each morning. It does not
   depend on this app.
 
 ## Files
 
 - `index.html`: the whole app (markup, styles, script)
+- `apps-script/`: `brief-email.gs` (daily brief email) and `band-desk-api.gs` (the app's backend)
 - `sw.js`: service worker, network-first with a cached copy when offline
 - `manifest.webmanifest`, `icons/`: install metadata
 

@@ -188,6 +188,8 @@ nav.tabs a[aria-current="page"]{color:var(--bone);border-top-color:var(--sun)}
 .toast{position:fixed;left:50%;bottom:76px;transform:translateX(-50%);background:var(--bone);color:#141210;border-radius:10px;padding:10px 16px;font-size:14px;font-weight:600;max-width:calc(100% - 32px);box-shadow:0 6px 24px rgba(0,0,0,.5)}
 .toast.err{background:var(--rust);color:#fff}
 .foot{font-size:13px;color:var(--dust)}
+.connbox{border:1px solid var(--line);border-radius:12px;padding:14px;margin-top:10px;background:var(--panel)}
+.connbox .field input{font-size:14px}
 @media (max-width:400px){.today h1{font-size:28px}.two{grid-template-columns:1fr}.row,details.e.trow summary{grid-template-columns:74px 1fr}}
 @media (prefers-reduced-motion:no-preference){.today{transition:border-color .2s}}
 </style>
@@ -201,6 +203,7 @@ nav.tabs a[aria-current="page"]{color:var(--bone);border-top-color:var(--sun)}
   <div id="banner"></div>
   <main id="view"><p class="empty">Loading the tracker.</p></main>
   <p class="foot" id="acct" style="text-align:center;margin-top:8px"></p>
+  <div id="conn"></div>
   <p class="foot" id="ver" style="text-align:center;margin-top:8px"></p>
 </div>
 <nav class="tabs" aria-label="Views"><div>
@@ -368,7 +371,36 @@ async function api(path,opts){
   if(!r.ok){var m="";try{m=(await r.json()).error.message}catch(e){}throw {code:"http_"+r.status,message:m}}
   return r.json();
 }
+/* ---------- Apps Script connection: no Google sign-in once it is set up ---------- */
+// The tracker's Apps Script web app (apps-script/band-desk-api.gs) runs as Chris and checks a
+// secret key. Saved per device in "bd.conn"; when it is empty the app uses Google sign-in as before.
+function conn(){var c=store("bd.conn");return c&&c.url&&c.key?c:null}
+function canSync(){return !!conn()||hasToken()}
+async function backend(body,c){
+  c=c||conn();var r,j;
+  // text/plain keeps this a simple request, so the browser sends no CORS preflight.
+  try{r=await fetch(c.url,{method:"POST",redirect:"follow",headers:{"Content-Type":"text/plain;charset=utf-8"},body:JSON.stringify(Object.assign({key:c.key},body))})}
+  catch(e){throw {code:navigator.onLine===false?"offline":"conn_unreachable"}}
+  try{j=await r.json()}catch(e){throw {code:"conn_unreachable",message:"HTTP "+r.status}}
+  if(!j||!j.ok)throw {code:"conn_"+((j&&j.error)||"server"),message:(j&&j.message)||""};
+  if(j.account)S.acct=j.account;
+  return j;
+}
+// Setup link from the script's log: #bdconn&u=<web app URL>&k=<key>
+function handleConnLink(){
+  var h=location.hash.charAt(0)==="#"?location.hash.slice(1):"";
+  if(!/^bdconn(&|$)/.test(h))return;
+  var p=new URLSearchParams(h);history.replaceState(null,"",location.pathname+location.search);
+  var u=(p.get("u")||"").trim(),k=(p.get("k")||"").trim();
+  if(validConnUrl(u)&&k){store("bd.conn",{url:u,key:k});S.connMsg="Connection saved from the setup link."}
+  else S.problem={conn:true,t:"That setup link is incomplete.",d:"Run bandDeskSetup in the script again and use the new link, or enter the details under Connection."};
+}
+function validConnUrl(u){return /^https:\/\/script\.google\.com\/.+\/exec$/.test(u)}
 async function fetchAll(){
+  if(conn()){
+    var b=await backend({action:"get",ranges:["Entries!A:O","Tags!A:J","Resources!A:P"]}),bv=b.valueRanges||[];
+    return {rows:(bv[0]&&bv[0].values)||[],tagRows:(bv[1]&&bv[1].values)||[],resRows:(bv[2]&&bv[2].values)||[]};
+  }
   var j=await api("/values:batchGet?ranges="+encodeURIComponent("Entries!A:O")+"&ranges="+encodeURIComponent("Tags!A:J")+"&ranges="+encodeURIComponent("Resources!A:P"));
   var vr=j.valueRanges||[];
   return {rows:(vr[0]&&vr[0].values)||[],tagRows:(vr[1]&&vr[1].values)||[],resRows:(vr[2]&&vr[2].values)||[]};
@@ -382,9 +414,14 @@ function parseTags(rows){
 // Text written to the sheet must not start like a formula.
 function safe(s){s=String(s==null?"":s);return /^[=+\-@]/.test(s)?"'"+s:s}
 function normTag(s){return String(s||"").trim().toLowerCase().replace(/\s+/g,"-").replace(/,/g,"")}
-function put(range,values){return api("/values/"+encodeURIComponent(range)+"?valueInputOption=USER_ENTERED",{method:"PUT",body:JSON.stringify({values:values})})}
+function put(range,values){if(conn())return backend({action:"put",range:range,values:values});return api("/values/"+encodeURIComponent(range)+"?valueInputOption=USER_ENTERED",{method:"PUT",body:JSON.stringify({values:values})})}
 function explain(e){
   var c=e&&e.code;
+  if(c==="conn_bad_key") return {conn:true,t:"The tracker's Apps Script rejected the key.",d:"Check the key under Connection, or run bandDeskSetup in the script and open the new link. Nothing waiting to upload is lost."};
+  if(c==="conn_no_key") return {conn:true,t:"The tracker's Apps Script has no key yet.",d:"Run bandDeskSetup in the script, then open the setup link it logs."};
+  if(c==="conn_unreachable") return {conn:true,t:"Can't reach the tracker's Apps Script.",d:"Check the web app URL under Connection (it ends in /exec) and that the deployment's access is Anyone. Nothing waiting to upload is lost."};
+  if(c==="conn_busy") return {t:"The tracker is busy.",d:"Wait a moment and press the sync button."};
+  if(/^conn_/.test(c||"")) return {t:"The tracker's Apps Script hit an error.",d:((e&&e.message)||"").slice(0,200)};
   if(c==="offline") return {t:"No connection.",d:"Changes are saved on this device and upload on the next sync."};
   if(c==="http_403"||c==="http_404") return {acct:true,t:"This Google account can't open the tracker.",d:"The sheet is usually fine; the app is most likely signed in with a different Google account. Switch to the account that owns the tracker. Nothing waiting to upload is lost."};
   if(c==="http_429"||/^http_5/.test(c||"")) return {t:"Google Sheets is busy.",d:"Wait a moment and press the sync button."};
@@ -496,7 +533,7 @@ async function sendOp(op,ctx){
 }
 async function sync(interactive){
   if(S.busy) return;
-  if(!hasToken()){
+  if(!canSync()){
     if(interactive){signIn();return}
     S.authNeeded=true;render();return;
   }
@@ -512,7 +549,7 @@ async function sync(interactive){
       ctx.res.forEach(function(x){ctx.rrows[x.id.toUpperCase()]=x.row;var m=/^R-(\d+)$/i.exec(x.id);if(m)ctx.maxR=Math.max(ctx.maxR,+m[1]);ctx.maxRRow=Math.max(ctx.maxRRow,x.row)});
       list.forEach(function(e){ctx.rows[e.id]=e.row;var m=/^E-(\d+)$/.exec(e.id);if(m)ctx.maxN=Math.max(ctx.maxN,+m[1]);ctx.maxRow=Math.max(ctx.maxRow,e.row)});
       while(q.length){
-        try{await sendOp(q[0],ctx)}catch(e){if(e.code==="auth"||e.code==="offline"||e.code==="http_403"||e.code==="http_404")throw e;lost++;S.problem=e.code==="gone"?{t:"One change could not be saved.",d:e.message}:explain(e)}
+        try{await sendOp(q[0],ctx)}catch(e){if(e.code==="auth"||e.code==="offline"||e.code==="http_403"||e.code==="http_404"||/^conn_(bad_key|no_key|unreachable|busy)$/.test(e.code))throw e;lost++;S.problem=e.code==="gone"?{t:"One change could not be saved.",d:e.message}:explain(e)}
         q.shift();setQueue(q);
       }
       got=await fetchAll();rows=got.rows;
@@ -524,7 +561,7 @@ async function sync(interactive){
   }catch(e){
     if(e.code==="auth")S.authNeeded=true;else S.problem=explain(e);
   }
-  if(hasToken()&&!S.acct){var who=await lookupAccount();if(who){S.acct=who;if(fresh)store("bd.acct",who)}}
+  if(!conn()&&hasToken()&&!S.acct){var who=await lookupAccount();if(who){S.acct=who;if(fresh)store("bd.acct",who)}}
   if(fresh) queue().forEach(applyLocal);
   S.busy=false;render();
   if(fresh&&closedEv&&closedEv.length) toast("Closed "+(closedEv.length===1?"1 past event":closedEv.length+" past events"));
@@ -533,7 +570,7 @@ async function sync(interactive){
 function act(label,op){
   applyLocal(op);var q=queue();q.push(op);setQueue(q);
   render();
-  toast(hasToken()&&navigator.onLine!==false?label:label+". Saved on this device");
+  toast(canSync()&&navigator.onLine!==false?label:label+". Saved on this device");
   sync(false);
   return true;
 }
@@ -1060,17 +1097,43 @@ function route(){var h=(location.hash||"").replace("#","");if(/^tag-./.test(h))r
 function paintChrome(){
   var d=now();
   $("dateline").textContent=d.toLocaleDateString(undefined,{weekday:"long",month:"long",day:"numeric"});
-  $("refresh").textContent=S.busy?"Syncing":(!hasToken()?"Connect":(S.loadedAt?"Synced "+S.loadedAt.toLocaleTimeString(undefined,{hour:"numeric",minute:"2-digit"}):"Sync"));
+  $("refresh").textContent=S.busy?"Syncing":(!canSync()?"Connect":(S.loadedAt?"Synced "+S.loadedAt.toLocaleTimeString(undefined,{hour:"numeric",minute:"2-digit"}):"Sync"));
   $("refresh").disabled=S.busy;
   var r=route();
   [].forEach.call(document.querySelectorAll("nav.tabs a"),function(a){if(a.getAttribute("data-tab")===(r==="tag"?"tags":r==="res"?"dir":r))a.setAttribute("aria-current","page");else a.removeAttribute("aria-current")});
   var b="",pend=queue().length;
-  if(S.authNeeded||!hasToken()) b='<div class="notice"><b>'+(S.loadedAt?"Showing the copy saved on this device.":"Connect to load the tracker.")+'</b>'+(pend?pend+(pend===1?" change is":" changes are")+" waiting to upload. ":"")+'Google sign-in lasts about an hour.<div class="btns" style="margin-top:10px"><button class="btn small primary" data-act="connect" type="button">Connect Google</button></div></div>';
+  if(!conn()&&(S.authNeeded||!hasToken())) b='<div class="notice"><b>'+(S.loadedAt?"Showing the copy saved on this device.":"Connect to load the tracker.")+'</b>'+(pend?pend+(pend===1?" change is":" changes are")+" waiting to upload. ":"")+'Google sign-in lasts about an hour.<div class="btns" style="margin-top:10px"><button class="btn small primary" data-act="connect" type="button">Connect Google</button></div></div>';
   else if(S.problem) b='<div class="notice"><b>'+esc(S.problem.t)+'</b>'+(S.problem.acct&&S.acct?'Signed in as '+esc(S.acct)+'. ':'')+esc(S.problem.d)+(pend?" "+pend+(pend===1?" change is":" changes are")+" waiting to upload.":"")+
+    (S.problem.conn?'<div class="btns" style="margin-top:10px"><button class="btn small primary" data-act="connopen" type="button">Connection</button></div>':'')+
     (S.problem.acct?'<div class="btns" style="margin-top:10px"><button class="btn small primary" data-act="switchacct" type="button">Switch Google account</button><a class="btn small" style="text-decoration:none;display:inline-flex;align-items:center" href="'+SHEET_URL+'" target="_blank" rel="noopener">Open the sheet</a></div>':'')+'</div>';
   $("banner").innerHTML=b;
-  $("acct").innerHTML=hasToken()?(S.acct?'Signed in as '+esc(S.acct)+' · ':'')+'<button class="f" type="button" data-act="switchacct" style="padding:3px 10px">Switch Google account</button>':'';
+  var cb='<button class="f" type="button" data-act="connopen" style="padding:3px 10px">Connection</button>';
+  $("acct").innerHTML=conn()?'Connected through the tracker\'s Apps Script'+(S.acct?' as '+esc(S.acct):'')+' · '+cb:
+    (hasToken()?(S.acct?'Signed in as '+esc(S.acct)+' · ':'')+'<button class="f" type="button" data-act="switchacct" style="padding:3px 10px">Switch Google account</button> · ':'')+cb;
 }
+function paintConn(err){
+  var el=$("conn");if(!el)return;
+  if(!S.connOpen){el.innerHTML="";return}
+  var c=store("bd.conn")||{};
+  el.innerHTML='<form class="connbox" id="connform" autocomplete="off"><b>Connection</b>'+
+    '<p class="foot" style="margin:4px 0 10px">Connect through the tracker\'s Apps Script and the app never asks for Google sign-in. Leave this empty to keep using Google sign-in.</p>'+
+    '<div class="field"><label for="conn-url">Web app URL</label><input type="text" id="conn-url" inputmode="url" spellcheck="false" autocapitalize="off" placeholder="https://script.google.com/macros/s/…/exec" value="'+esc(c.url||"")+'"></div>'+
+    '<div class="field"><label for="conn-key">Key</label><input type="text" id="conn-key" spellcheck="false" autocapitalize="off" value="'+esc(c.key||"")+'"></div>'+
+    (err?'<p class="foot" style="color:var(--rust);margin:0 0 10px">'+esc(err)+'</p>':'')+
+    '<div class="btns"><button class="btn small primary" type="submit">Save and test</button>'+
+    (conn()?'<button class="btn small" type="button" data-act="connclear">Use Google sign-in</button>':'')+
+    '<button class="btn small" type="button" data-act="connclose">Close</button></div></form>';
+}
+async function saveConn(){
+  var u=$("conn-url").value.trim(),k=$("conn-key").value.trim();
+  if(!u&&!k){clearConn();return}
+  if(!validConnUrl(u)){paintConn("The web app URL should start with https://script.google.com/ and end in /exec.");return}
+  if(!k){paintConn("Enter the key from the script's log.");return}
+  var c={url:u,key:k};
+  try{await backend({action:"ping"},c)}catch(e){paintConn(explain(e).t+" "+explain(e).d);return}
+  store("bd.conn",c);S.connOpen=false;S.problem=null;S.authNeeded=false;paintConn();toast("Connected"+(S.acct?" as "+S.acct:""));sync(false);
+}
+function clearConn(){store("bd.conn",null);S.acct="";S.connOpen=false;S.problem=null;paintConn();render();sync(false)}
 function keepForm(){
   var rfm=$("resform");
   if(rfm){if(rfm.getAttribute("data-mode")==="edit")S.reditF=readRForm();else S.rform=readRForm()}
@@ -1100,6 +1163,9 @@ document.addEventListener("click",function(ev){
   var a=el.getAttribute("data-act"),id=el.getAttribute("data-id"),v=el.getAttribute("data-v"),e=id?find(id):null;
   if(a==="connect"){sync(true);return}
   if(a==="switchacct"){switchAccount();return}
+  if(a==="connopen"){S.connOpen=true;paintConn();setTimeout(function(){var f=$("connform");if(f)f.scrollIntoView({block:"center"})},30);return}
+  if(a==="connclose"){S.connOpen=false;paintConn();return}
+  if(a==="connclear"){clearConn();return}
   if(a==="checkupdate"){checkForUpdate(true);return}
   if(a==="addtag"){S.addMode="entry";S.form=blankForm();S.form.tags=v;location.hash="#add";return}
   if(a==="done"&&e){S.extra=false;store(extraKey(),false);S.followUp={id:e.id,title:e.title,tags:e.tags.join(", "),owner:e.owner};setStatus(e,"Done");return}
@@ -1173,6 +1239,7 @@ document.addEventListener("keydown",function(ev){
 });
 document.addEventListener("submit",function(ev){
   var cl=ev.target.classList;
+  if(ev.target.id==="connform"){ev.preventDefault();saveConn();return}
   if(cl&&cl.contains("linkadd")){
     ev.preventDefault();
     var le=find(ev.target.getAttribute("data-id")),lr=resolveRes(ev.target.querySelector("input").value);
@@ -1300,16 +1367,18 @@ window.addEventListener("hashchange",function(){
   render();window.scrollTo(0,0)});
 
 /* ---------- boot ---------- */
+handleConnLink();
 handleOAuthReturn();
 var cached=store("bf-cache");
 if(cached&&cached.entries){S.entries=cached.entries;S.tagDefs=cached.tagDefs||[];S.resources=cached.resources||[];S.loadedAt=new Date(cached.at)}
 queue().forEach(applyLocal);
 render();
-if(hasToken()||!trySilent())sync(false);
+if(canSync()||!trySilent())sync(false);
+if(S.connMsg){toast(S.connMsg);S.connMsg=""}
 window.addEventListener("online",function(){sync(false)});
-document.addEventListener("visibilitychange",function(){if(!document.hidden&&!hasToken()){keepForm();trySilent();return}if(!document.hidden&&hasToken()&&(!S.loadedAt||Date.now()-S.loadedAt.getTime()>120000))sync(false)});
+document.addEventListener("visibilitychange",function(){if(!document.hidden&&!canSync()){keepForm();trySilent();return}if(!document.hidden&&canSync()&&(!S.loadedAt||Date.now()-S.loadedAt.getTime()>120000))sync(false)});
 /* ---------- app updates ---------- */
-var APP_VERSION="2026-12-17a";
+var APP_VERSION="2026-12-18a";
 var SWREG=null;
 function paintVersion(msg){
   var v=$("ver");if(!v)return;
